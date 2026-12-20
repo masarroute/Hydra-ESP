@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -26,6 +27,7 @@
 #include "pcap_serializer.h"
 #include "hccapx_serializer.h"
 #include "attack_eviltwin.h"
+#include "device_scanner.h"
 
 static const char *TAG = "webserver";
 ESP_EVENT_DEFINE_BASE(WEBSERVER_EVENTS);
@@ -121,19 +123,94 @@ static esp_err_t uri_root_get_handler(httpd_req_t *req) {
     return serve_file(req, "/spiffs/index.html");
 }
 
+/* Serves the last finished scan. Scanning itself happens in the device
+ * scanner task, so this handler returns immediately: the web server is a
+ * single task and a scan inside a handler used to freeze the whole UI. */
 static esp_err_t uri_ap_list_get_handler(httpd_req_t *req) {
-    wifictl_scan_nearby_aps();
-    const wifictl_ap_records_t *ap_records = wifictl_get_ap_records();
-
     char resp_chunk[40];
     httpd_resp_set_type(req, HTTPD_TYPE_OCTET);
-    for (unsigned i = 0; i < ap_records->count; i++) {
-        memcpy(resp_chunk,      ap_records->records[i].ssid,  33);
-        memcpy(&resp_chunk[33], ap_records->records[i].bssid,  6);
-        memcpy(&resp_chunk[39], &ap_records->records[i].rssi,  1);
-        httpd_resp_send_chunk(req, resp_chunk, 40);
+
+    device_scanner_lock();
+    const wifi_ap_record_t *records = device_scanner_aps();
+    uint16_t count = device_scanner_ap_count();
+
+    for (unsigned i = 0; i < count; i++) {
+        memcpy(resp_chunk,      records[i].ssid,  33);
+        memcpy(&resp_chunk[33], records[i].bssid,  6);
+        memcpy(&resp_chunk[39], &records[i].rssi,  1);
+        if (httpd_resp_send_chunk(req, resp_chunk, 40) != ESP_OK) break;
     }
+    device_scanner_unlock();
+
     return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+/* POST /scan[?stations=1] - ask for a fresh scan, answer at once. */
+static esp_err_t uri_scan_post_handler(httpd_req_t *req) {
+    bool with_stations = false;
+    char query[32];
+
+    if (httpd_req_get_url_query_len(req) > 0 &&
+        httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        char value[8];
+        if (httpd_query_key_value(query, "stations", value, sizeof(value)) == ESP_OK) {
+            with_stations = (strcmp(value, "1") == 0);
+        }
+    }
+
+    bool queued = device_scanner_scan_async(with_stations);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, queued ? "{\"queued\":true}" : "{\"queued\":false,\"busy\":true}",
+                           HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t uri_scan_status_get_handler(httpd_req_t *req) {
+    char json[128];
+    snprintf(json, sizeof(json),
+             "{\"scanning\":%s,\"generation\":%u,\"aps\":%u,\"stations\":%u}",
+             device_scanner_is_scanning() ? "true" : "false",
+             device_scanner_ap_generation(),
+             device_scanner_ap_count(),
+             device_scanner_station_count());
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+}
+
+/* GET /stations - every client device heard in the air during the last sweep. */
+static esp_err_t uri_stations_get_handler(httpd_req_t *req) {
+    device_scanner_lock();
+    const station_record_t *stations = device_scanner_stations();
+    uint16_t count = device_scanner_station_count();
+
+    size_t cap = 64 + (size_t) count * 112;
+    char *json = malloc(cap);
+    if (json == NULL) {
+        device_scanner_unlock();
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+        return ESP_FAIL;
+    }
+
+    size_t len = 0;
+    len += snprintf(json + len, cap - len, "{\"count\":%u,\"stations\":[", count);
+    for (int i = 0; i < count; i++) {
+        len += snprintf(json + len, cap - len,
+                        "%s{\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\","
+                        "\"bssid\":\"%02X:%02X:%02X:%02X:%02X:%02X\","
+                        "\"rssi\":%d,\"channel\":%u}",
+                        i ? "," : "",
+                        stations[i].mac[0], stations[i].mac[1], stations[i].mac[2],
+                        stations[i].mac[3], stations[i].mac[4], stations[i].mac[5],
+                        stations[i].bssid[0], stations[i].bssid[1], stations[i].bssid[2],
+                        stations[i].bssid[3], stations[i].bssid[4], stations[i].bssid[5],
+                        stations[i].rssi, stations[i].channel);
+    }
+    len += snprintf(json + len, cap - len, "]}");
+    device_scanner_unlock();
+
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t err = httpd_resp_send(req, json, len);
+    free(json);
+    return err;
 }
 
 static esp_err_t uri_status_get_handler(httpd_req_t *req) {
@@ -356,6 +433,8 @@ static esp_err_t save_settings_post_handler(httpd_req_t *req) {
 
 static httpd_uri_t uri_root          = { .uri = "/",                 .method = HTTP_GET,  .handler = uri_root_get_handler };
 static httpd_uri_t uri_ap_list       = { .uri = "/ap-list",          .method = HTTP_GET,  .handler = uri_ap_list_get_handler };
+static httpd_uri_t uri_stations      = { .uri = "/stations",         .method = HTTP_GET,  .handler = uri_stations_get_handler };
+static httpd_uri_t uri_scan_status   = { .uri = "/scan-status",      .method = HTTP_GET,  .handler = uri_scan_status_get_handler };
 static httpd_uri_t uri_status        = { .uri = "/status",           .method = HTTP_GET,  .handler = uri_status_get_handler };
 static httpd_uri_t uri_capture_pcap  = { .uri = "/capture.pcap",     .method = HTTP_GET,  .handler = uri_capture_pcap_get_handler };
 static httpd_uri_t uri_hccapx        = { .uri = "/capture.hccapx",   .method = HTTP_GET,  .handler = uri_capture_hccapx_get_handler };
@@ -376,6 +455,7 @@ static httpd_uri_t uri_js     = { .uri = "/app.js",       .method = HTTP_GET, .h
 static httpd_uri_t uri_reset  = { .uri = "/reset",        .method = HTTP_HEAD, .handler = uri_reset_head_handler };
 
 /* POST */
+static httpd_uri_t uri_scan          = { .uri = "/scan",             .method = HTTP_POST, .handler = uri_scan_post_handler };
 static httpd_uri_t uri_run_attack    = { .uri = "/run-attack",       .method = HTTP_POST, .handler = uri_run_attack_post_handler };
 static httpd_uri_t uri_bt_payload_s  = { .uri = "/bt-payload-set",   .method = HTTP_POST, .handler = uri_bt_payload_set_handler };
 static httpd_uri_t uri_bt_payload_r  = { .uri = "/bt-payload-run",   .method = HTTP_POST, .handler = uri_bt_payload_run_handler };
@@ -406,8 +486,14 @@ void webserver_run(void) {
     init_spiffs();
 
     httpd_config_t config     = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers   = 30;
+    config.max_uri_handlers   = 32;
     config.uri_match_fn       = httpd_uri_match_wildcard;
+    /* A client that vanished with the AP leaves a half-open socket behind.
+     * Without LRU purge those sockets fill the table and the server stops
+     * accepting anything until reboot. */
+    config.lru_purge_enable   = true;
+    config.recv_wait_timeout  = 10;
+    config.send_wait_timeout  = 10;
 
     if (httpd_start(&server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start webserver!");
@@ -417,6 +503,8 @@ void webserver_run(void) {
 
     httpd_register_uri_handler(server, &uri_root);
     httpd_register_uri_handler(server, &uri_ap_list);
+    httpd_register_uri_handler(server, &uri_stations);
+    httpd_register_uri_handler(server, &uri_scan_status);
     httpd_register_uri_handler(server, &uri_status);
     httpd_register_uri_handler(server, &uri_capture_pcap);
     httpd_register_uri_handler(server, &uri_hccapx);
@@ -437,6 +525,7 @@ void webserver_run(void) {
     httpd_register_uri_handler(server, &uri_reset);
 
 
+    httpd_register_uri_handler(server, &uri_scan);
     httpd_register_uri_handler(server, &uri_run_attack);
     httpd_register_uri_handler(server, &uri_bt_payload_s);
     httpd_register_uri_handler(server, &uri_bt_payload_r);

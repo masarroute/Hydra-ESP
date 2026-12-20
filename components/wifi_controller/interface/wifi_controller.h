@@ -86,9 +86,26 @@ void wifictl_set_channel(uint8_t channel);
 
 /**
  * @brief Stops the management AP and resets the radio mode.
+ *
+ * @note Prefer wifictl_mgmt_ap_move_to_channel() when the radio is only
+ *       needed on another channel: that keeps the AP, its DHCP server and
+ *       the web server alive instead of deleting the AP.
  */
 void wifictl_mgmt_ap_stop();
 
+/**
+ * @brief Moves the radio to another channel without tearing the management AP down.
+ *
+ * The AP interface and its DHCP server stay up; only the channel changes, so
+ * clients that re-associate land on the same AP and get the same lease.
+ *
+ * @param channel channel in range 1 - 13
+ */
+void wifictl_mgmt_ap_move_to_channel(uint8_t channel);
 
+/**
+ * @brief Puts the radio back on the configured management AP channel.
+ */
+void wifictl_mgmt_ap_restore_channel(void);
 
 #endif

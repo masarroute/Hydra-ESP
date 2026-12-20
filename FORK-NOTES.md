@@ -44,6 +44,39 @@ while plugging in, or hold BOOT and tap EN before `flash`.
 After flashing, join the `hydra` AP (default password `notforfun`) and open
 <http://192.168.4.1>.
 
+
+## Changes in this fork so far
+
+Pass 1 (2026-12-20), no change to what the tool points at and no change to the
+legal notice or consent prompt:
+
+1. **Complete, non-blocking device list.** New `main/wifi/device_scanner.c` runs
+   every scan in its own task. `/ap-list` now serves the last finished scan
+   instead of scanning inside the handler, `/scan` asks for a fresh one,
+   `/scan-status` reports progress and `/stations` lists client devices heard in
+   promiscuous mode across all 13 channels. The AP list is no longer capped by a
+   fixed 40-entry array: the buffer is sized from what the driver actually found.
+   `data/app.js` asks for a scan and polls, so the page never waits on a scan.
+2. **The management AP stays up through an attack.** `wifictl_mgmt_ap_stop()`
+   used to put the radio into `WIFI_MODE_STA`, deleting the AP, its DHCP server
+   and every client. Attacks now move the radio to the target channel with
+   `wifictl_mgmt_ap_move_to_channel()` and restore it afterwards. Evil Twin is
+   still the exception: it has to become the target network itself.
+3. **Attack start/stop runs on a worker task.** The event handler and the
+   `esp_timer` timeout callback only enqueue a command; `attack_worker` runs it,
+   so `esp_wifi_stop()`, `httpd_stop()`/`httpd_start()` and `xTaskCreate` no
+   longer execute inside the default event loop or the timer task.
+4. **Web server no longer wedges.** `lru_purge_enable` is on and the receive and
+   send timeouts are 10 s, so half-open sockets from a dropped client cannot fill
+   the 7-socket table and lock the server until reboot.
+5. `CONFIG_MGMT_AP_MAX_CONNECTIONS` 1 -> 4: with one slot a stale association
+   from the dropped phone blocked the re-join.
+
+Still open: Evil Twin tears down the AP and the web server by design (it needs
+port 80 and the target's SSID); the blue activity LED and the target tab are not
+done yet; the UI warning that says the panel will go offline during an attack is
+now out of date.
+
 ## Weak points worth fixing first
 
 Read from the code, nothing changed yet.

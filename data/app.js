@@ -202,6 +202,37 @@ function refreshAps() {
     var tbody = document.getElementById("ap-list");
     tbody.innerHTML = '<tr><td colspan="3" class="table-empty-msg">Scanning… this may take a few seconds</td></tr>';
 
+    /* The scan runs in a background task on the ESP32, so this call returns at
+     * once and the page stays responsive. Ask for a scan, then poll. */
+    fetch('http://192.168.4.1/scan', { method: 'POST' })
+        .then(function () { pollScan(0); })
+        .catch(function () { scanFailed(); });
+}
+
+function pollScan(attempt) {
+    if (attempt > 60) { scanFailed(); return; }
+    fetch('http://192.168.4.1/scan-status')
+        .then(function (r) { return r.json(); })
+        .then(function (s) {
+            if (s && s.scanning) {
+                setTimeout(function () { pollScan(attempt + 1); }, 250);
+            } else {
+                fetchApList();
+            }
+        })
+        .catch(function () { scanFailed(); });
+}
+
+function scanFailed() {
+    var tbody = document.getElementById("ap-list");
+    if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="3" class="table-empty-msg err">Scan failed. Check connection to ESP32.</td></tr>';
+    }
+}
+
+function fetchApList() {
+    var tbody = document.getElementById("ap-list");
+
     var oReq = new XMLHttpRequest();
     oReq.responseType = "arraybuffer";
     oReq.timeout = 15000;

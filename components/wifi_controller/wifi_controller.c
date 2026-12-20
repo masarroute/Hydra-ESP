@@ -178,3 +178,22 @@ void wifictl_mgmt_ap_stop(){
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 }
+
+void wifictl_mgmt_ap_move_to_channel(uint8_t channel){
+    if((channel < 1) || (channel > 13)){
+        ESP_LOGE(TAG, "Channel out of range: %u", channel);
+        return;
+    }
+
+    esp_err_t err = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
+    if(err != ESP_OK){
+        ESP_LOGW(TAG, "Could not move radio to channel %u: %s", channel, esp_err_to_name(err));
+        return;
+    }
+
+    ESP_LOGI(TAG, "Radio on channel %u, management AP kept up", channel);
+}
+
+void wifictl_mgmt_ap_restore_channel(){
+    wifictl_mgmt_ap_move_to_channel(CONFIG_MGMT_AP_CHANNEL);
+}

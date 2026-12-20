@@ -10,6 +10,7 @@ idf_component_register(
         "wifi/attack_deauth_detector.c"
         "wifi/attack_eviltwin.c"
         "wifi/attack_beacon_spam.c"
+        "wifi/device_scanner.c"
         "bt/bt_payload_attack.cpp"
         "bt/attack_bt_spam.c"
         "display/hydra_ssd1306_display.c"

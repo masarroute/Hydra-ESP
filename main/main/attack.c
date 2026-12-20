@@ -25,6 +25,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 
 #include "attack_probe.h"
 #include "attack_eviltwin.h"
@@ -95,7 +96,7 @@ char *attack_alloc_result_content(unsigned size) {
 }
 
 
-static void attack_timeout(void* arg){
+static void attack_do_timeout(void){
     ESP_LOGD(TAG, "Attack timed out");
     attack_update_status(TIMEOUT);
     attack_set_led(false);
@@ -115,7 +116,7 @@ static void attack_timeout(void* arg){
             break;
         case ATTACK_TYPE_PROBE:
             attack_probe_stop();
-            wifictl_mgmt_ap_start();
+            wifictl_mgmt_ap_restore_channel();
             break;
         case ATTACK_TYPE_EVIL_TWIN:
             restore_management_system();
@@ -126,7 +127,7 @@ static void attack_timeout(void* arg){
             break;
         case ATTACK_TYPE_CLONE:
             attack_method_super_clone_stop();
-            wifictl_mgmt_ap_start();
+            wifictl_mgmt_ap_restore_channel();
             wifictl_restore_ap_mac();
             break;
         case ATTACK_TYPE_BT_PAYLOAD:
@@ -138,8 +139,7 @@ static void attack_timeout(void* arg){
 }
 
 
-static void attack_request_handler(void *args, esp_event_base_t event_base, int32_t event_id, void *event_data) {
-    attack_request_t *attack_request = (attack_request_t *) event_data;
+static void attack_do_start(attack_request_t *attack_request) {
 
     bool needs_ap = (attack_request->type != ATTACK_TYPE_BEACON_SPAM) &&
     (attack_request->type != ATTACK_TYPE_BT_SPAM) &&
@@ -195,7 +195,8 @@ static void attack_request_handler(void *args, esp_event_base_t event_base, int3
             break;
         }
         case ATTACK_TYPE_PROBE:
-            wifictl_mgmt_ap_stop();
+            /* Ghost mode hops the radio itself; the AP stays configured and
+             * follows it instead of being torn down. */
             attack_probe_start(&attack_config);
             break;
         case ATTACK_TYPE_EVIL_TWIN:
@@ -233,8 +234,8 @@ static void attack_request_handler(void *args, esp_event_base_t event_base, int3
             break;
         }
         case ATTACK_TYPE_CLONE:
-            wifictl_mgmt_ap_stop();
             if (attack_config.target_count > 0 && attack_config.ap_records[0] != NULL) {
+                wifictl_mgmt_ap_move_to_channel(attack_config.ap_records[0]->primary);
                 attack_method_super_clone(attack_config.ap_records[0]);
             } else {
                 attack_update_status(FINISHED);
@@ -252,7 +253,7 @@ static void attack_request_handler(void *args, esp_event_base_t event_base, int3
 }
 
 
-static void attack_reset_handler(void *args, esp_event_base_t event_base, int32_t event_id, void *event_data) {
+static void attack_do_reset(void) {
     if(attack_status.content){
         free(attack_status.content);
         attack_status.content = NULL;
@@ -264,9 +265,94 @@ static void attack_reset_handler(void *args, esp_event_base_t event_base, int32_
     attack_set_led(false);
 }
 
+/* ─────────────────────── worker task and command queue ─────────────────────
+ * Attack start/stop used to run inside the default event loop task (and, for
+ * the timeout, inside the esp_timer task). Those call esp_wifi_stop(),
+ * httpd_stop()/httpd_start() and xTaskCreate, which stalled every other event
+ * and made the board look frozen while a job was starting. Now the event
+ * handlers and the timer only enqueue a command; a dedicated task runs it.
+ */
+typedef enum {
+    ATTACK_CMD_START,
+    ATTACK_CMD_RESET,
+    ATTACK_CMD_TIMEOUT
+} attack_cmd_t;
+
+typedef struct {
+    attack_cmd_t cmd;
+    attack_request_t request;
+} attack_msg_t;
+
+#define ATTACK_QUEUE_LEN    4
+#define ATTACK_TASK_STACK   6144
+#define ATTACK_TASK_PRIO    5
+
+static QueueHandle_t attack_queue = NULL;
+
+static void attack_worker_task(void *arg)
+{
+    (void) arg;
+    attack_msg_t msg;
+
+    while (1) {
+        if (xQueueReceive(attack_queue, &msg, portMAX_DELAY) != pdTRUE) continue;
+
+        switch (msg.cmd) {
+            case ATTACK_CMD_START:
+                attack_do_start(&msg.request);
+                break;
+            case ATTACK_CMD_RESET:
+                attack_do_reset();
+                break;
+            case ATTACK_CMD_TIMEOUT:
+                attack_do_timeout();
+                break;
+            default:
+                ESP_LOGE(TAG, "Unknown attack command %d", msg.cmd);
+                break;
+        }
+    }
+}
+
+static void attack_post(attack_cmd_t cmd, const attack_request_t *request)
+{
+    attack_msg_t msg = { .cmd = cmd };
+    if (request != NULL) {
+        msg.request = *request;
+    }
+    if (xQueueSend(attack_queue, &msg, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "Attack queue full, command %d dropped", cmd);
+    }
+}
+
+static void attack_timeout(void *arg)
+{
+    /* esp_timer context: queue it, never do the work here. */
+    (void) arg;
+    attack_post(ATTACK_CMD_TIMEOUT, NULL);
+}
+
+static void attack_request_handler(void *args, esp_event_base_t event_base, int32_t event_id, void *event_data)
+{
+    attack_post(ATTACK_CMD_START, (const attack_request_t *) event_data);
+}
+
+static void attack_reset_handler(void *args, esp_event_base_t event_base, int32_t event_id, void *event_data)
+{
+    attack_post(ATTACK_CMD_RESET, NULL);
+}
+
 void attack_init(){
     const esp_timer_create_args_t attack_timeout_args = { .callback = &attack_timeout };
     ESP_ERROR_CHECK(esp_timer_create(&attack_timeout_args, &attack_timeout_handle));
+
+    attack_queue = xQueueCreate(ATTACK_QUEUE_LEN, sizeof(attack_msg_t));
+    if (attack_queue == NULL) {
+        ESP_LOGE(TAG, "Could not create attack queue");
+        return;
+    }
+    xTaskCreate(attack_worker_task, "attack_worker", ATTACK_TASK_STACK, NULL, ATTACK_TASK_PRIO, NULL);
+
     ESP_ERROR_CHECK(esp_event_handler_register(WEBSERVER_EVENTS, WEBSERVER_EVENT_ATTACK_REQUEST, &attack_request_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(WEBSERVER_EVENTS, WEBSERVER_EVENT_ATTACK_RESET, &attack_reset_handler, NULL));
 }

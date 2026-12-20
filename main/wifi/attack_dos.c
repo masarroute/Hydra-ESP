@@ -25,13 +25,11 @@ void attack_dos_start(attack_config_t *attack_config) {
     ESP_LOGI(TAG, "Starting DoS attack on %d targets...", attack_config->target_count);
     method = attack_config->method;
 
-    switch (method) {
-        case ATTACK_DOS_METHOD_BROADCAST:
-        case ATTACK_DOS_METHOD_COMBINE_ALL:
-            wifictl_mgmt_ap_stop();
-            break;
-        default:
-            break;
+    /* The radio has to sit on the target channel to transmit. Move it there
+     * instead of deleting the management AP: the AP, its DHCP server and the
+     * web server all stay up, so the page reconnects instead of dying. */
+    if (attack_config->target_count > 0 && attack_config->ap_records[0] != NULL) {
+        wifictl_mgmt_ap_move_to_channel(attack_config->ap_records[0]->primary);
     }
 
     for(int i = 0; i < attack_config->target_count; i++) {
@@ -64,15 +62,16 @@ void attack_dos_stop() {
             break;
         case ATTACK_DOS_METHOD_BROADCAST:
             attack_method_broadcast_stop();
+            wifictl_mgmt_ap_restore_channel();
             break;
         case ATTACK_DOS_METHOD_COMBINE_ALL:
             attack_method_broadcast_stop();
-            wifictl_mgmt_ap_start();
+            wifictl_mgmt_ap_restore_channel();
             wifictl_restore_ap_mac();
             break;
         case ATTACK_DOS_METHOD_SUPER_CLONE:
             attack_method_super_clone_stop();
-            wifictl_mgmt_ap_start();
+            wifictl_mgmt_ap_restore_channel();
             wifictl_restore_ap_mac();
             break;
         default:
