@@ -30,7 +30,8 @@ typedef enum {
     ATTACK_TYPE_EVIL_TWIN,
     ATTACK_TYPE_BT_SPAM,
     ATTACK_TYPE_CLONE,
-    ATTACK_TYPE_BT_PAYLOAD
+    ATTACK_TYPE_BT_PAYLOAD,
+    ATTACK_TYPE_STATION_DEAUTH  /* unicast deauth aimed at one client device */
 } attack_type_t;
 
 /**
@@ -107,5 +108,14 @@ char *attack_alloc_result_content(unsigned size);
  * @param size size of the new data to be appended
  */
 void attack_append_status_content(uint8_t *buffer, unsigned size);
+
+/**
+ * @brief Lights the status LED for one transmitted or captured packet.
+ *
+ * Only does anything while an attack is running. The LED is held on for
+ * ATTACK_LED_PULSE_MS after the last packet, so a beacon flood reads as a
+ * steady light instead of hammering the GPIO from the Wi-Fi task.
+ */
+void attack_led_packet_pulse(void);
 
 #endif

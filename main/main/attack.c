@@ -39,7 +39,8 @@
 #include "attack_bt_spam.h"
 #include "hydra_ssd1306_display.h"
 
-#define ATTACK_STATUS_LED_GPIO 2 
+#define ATTACK_STATUS_LED_GPIO 2
+#define ATTACK_LED_PULSE_MS   20
 
 static const char* TAG = "attack";
 static attack_status_t attack_status = { .state = READY, .type = -1, .content_size = 0, .content = NULL };
@@ -65,6 +66,39 @@ static void attack_set_led(bool state) {
     gpio_set_level(ATTACK_STATUS_LED_GPIO, state ? 1 : 0);
 }
 
+/* ── activity LED ──────────────────────────────────────────────────────────
+ * GPIO2 stays the status LED (solid while an attack runs). Every packet that
+ * the tool sends or captures calls attack_led_packet_pulse(); a 20 ms timer
+ * turns it back off, so the pin has exactly one owner and the Wi-Fi task is
+ * never asked to do more than set a flag.
+ */
+static esp_timer_handle_t led_activity_timer = NULL;
+static volatile uint32_t  led_last_packet_ms = 0;
+static bool               led_pulse_on = false;
+
+static void attack_led_activity_tick(void *arg)
+{
+    (void) arg;
+    if (!led_pulse_on) return;
+
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (now - led_last_packet_ms >= ATTACK_LED_PULSE_MS) {
+        led_pulse_on = false;
+        attack_set_led(false);
+    }
+}
+
+void attack_led_packet_pulse(void)
+{
+    if (attack_status.state != RUNNING) return;
+
+    led_last_packet_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (!led_pulse_on) {
+        led_pulse_on = true;
+        attack_set_led(true);
+    }
+}
+
 const attack_status_t *attack_get_status() {
     return &attack_status;
 }
@@ -76,7 +110,11 @@ void attack_update_status(attack_state_t state) {
             esp_timer_stop(attack_timeout_handle);
         }
         hydra_display_set_attack_timeout(0);
+        led_pulse_on = false;
         attack_set_led(false);
+        if (led_activity_timer != NULL && esp_timer_is_active(led_activity_timer)) {
+            esp_timer_stop(led_activity_timer);
+        }
     }
 }
 
@@ -133,6 +171,10 @@ static void attack_do_timeout(void){
         case ATTACK_TYPE_BT_PAYLOAD:
             bt_payload_attack_stop();
             break;
+        case ATTACK_TYPE_STATION_DEAUTH:
+            attack_method_deauth_station_stop();
+            wifictl_mgmt_ap_restore_channel();
+            break;
         default:
             ESP_LOGE(TAG, "Unknown attack type. Cleanup skipped.");
     }
@@ -141,7 +183,8 @@ static void attack_do_timeout(void){
 
 static void attack_do_start(attack_request_t *attack_request) {
 
-    bool needs_ap = (attack_request->type != ATTACK_TYPE_BEACON_SPAM) &&
+    bool needs_ap = (attack_request->type != ATTACK_TYPE_STATION_DEAUTH) &&
+    (attack_request->type != ATTACK_TYPE_BEACON_SPAM) &&
     (attack_request->type != ATTACK_TYPE_BT_SPAM) &&
     (attack_request->type != ATTACK_TYPE_PROBE) &&
     (attack_request->type != ATTACK_TYPE_BT_PAYLOAD);
@@ -169,7 +212,11 @@ static void attack_do_start(attack_request_t *attack_request) {
 
     attack_status.state = RUNNING;
     attack_status.type  = attack_config.type;
+    led_pulse_on = true;
     attack_set_led(true);
+    if (led_activity_timer != NULL && !esp_timer_is_active(led_activity_timer)) {
+        esp_timer_start_periodic(led_activity_timer, ATTACK_LED_PULSE_MS * 1000);
+    }
 
     if ((attack_config.timeout > 0) && (attack_config.type != ATTACK_TYPE_BT_SPAM) && (attack_config.type != ATTACK_TYPE_EVIL_TWIN)) {
         ESP_ERROR_CHECK(esp_timer_start_once(attack_timeout_handle, (uint64_t)attack_config.timeout * 1000000));
@@ -241,6 +288,13 @@ static void attack_do_start(attack_request_t *attack_request) {
                 attack_update_status(FINISHED);
                 attack_set_led(false);
             }
+            break;
+        case ATTACK_TYPE_STATION_DEAUTH:
+            /* Unicast deauth aimed at one client: the radio has to sit on the
+             * channel that client was last heard on. */
+            wifictl_mgmt_ap_move_to_channel(attack_request->station_channel);
+            attack_method_deauth_station_start(attack_request->station_bssid,
+                                               attack_request->station_mac);
             break;
         case ATTACK_TYPE_BT_PAYLOAD:
             bt_payload_attack_init();
@@ -345,6 +399,9 @@ static void attack_reset_handler(void *args, esp_event_base_t event_base, int32_
 void attack_init(){
     const esp_timer_create_args_t attack_timeout_args = { .callback = &attack_timeout };
     ESP_ERROR_CHECK(esp_timer_create(&attack_timeout_args, &attack_timeout_handle));
+
+    const esp_timer_create_args_t led_timer_args = { .callback = &attack_led_activity_tick, .name = "led_activity" };
+    ESP_ERROR_CHECK(esp_timer_create(&led_timer_args, &led_activity_timer));
 
     attack_queue = xQueueCreate(ATTACK_QUEUE_LEN, sizeof(attack_msg_t));
     if (attack_queue == NULL) {

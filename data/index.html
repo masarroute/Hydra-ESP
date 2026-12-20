@@ -146,6 +146,12 @@
     </div>
     <span class="nav-label">Attack</span>
   </button>
+  <button class="nav-item" data-tab="devices" onclick="switchTab('devices')">
+    <div class="nav-indicator">
+      <img src="/icons/eye.png" class="nav-icon" alt="">
+    </div>
+    <span class="nav-label">Devices</span>
+  </button>
   <button class="nav-item" data-tab="settings" onclick="switchTab('settings')">
     <div class="nav-indicator">
       <img src="/icons/settings.png" class="nav-icon" alt="">
@@ -287,8 +293,9 @@
               <img src="/icons/warning.png" class="radio-warn-icon" alt="">
               ESP32 HAS ONE RADIO — IT IS BUSY NOW
             </div>
-            <p>This attack seizes the only radio, so <strong>this control panel will go offline</strong>.
-               That is normal — do not refresh the page.</p>
+            <p>The radio moves to the target channel, so <strong>your phone may drop off the Hydra network</strong>
+               and reconnect on the new channel. The control panel stays up — do not refresh the page,
+               it comes back on its own.</p>
             <p>To stop the attack manually: <strong>turn off the ESP32 power</strong>, wait 3 seconds, power back on.</p>
           </div>
 
@@ -453,6 +460,51 @@
 
 
   <!-- Settings -->
+  <!-- Devices -->
+  <section id="tab-devices" class="tab-panel">
+
+    <div class="info-box info-warn">
+      <div class="info-label">
+        <img src="/icons/tips.png" class="info-label-icon" alt="">
+        Authorised Use Only
+      </div>
+      Only act on devices and networks you own or have explicit written permission to test.
+    </div>
+
+    <div class="card card-accent">
+      <div class="card-header">
+        <h3>Devices In The Air</h3>
+        <span id="station-count-badge" class="badge">0 found</span>
+      </div>
+      <div class="card-body" style="padding:0;">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Device</th>
+                <th>Access point</th>
+                <th>Signal</th>
+                <th>Ch</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="station-list">
+              <tr><td colspan="5" class="table-empty-msg">Press Find Devices to sweep every channel.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card-footer">
+          <button onclick="refreshStations()" class="btn-secondary">
+            <img src="/icons/analyze.png" class="btn-icon" alt=""> Find Devices
+          </button>
+        </div>
+        <p class="form-hint" style="padding:0 16px 14px;">
+          The sweep walks all 13 channels, so the control link drops for a second or two. That is expected.
+        </p>
+      </div>
+    </div>
+  </section>
+
   <section id="tab-settings" class="tab-panel">
 
     <div class="info-box info-warn">

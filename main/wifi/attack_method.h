@@ -48,4 +48,17 @@ bool is_super_clone_running(void);
  */
 void attack_method_deauth_all_stop();
 
+/**
+ * @brief Starts unicast deauth frames aimed at one client device.
+ *
+ * @param bssid   BSSID of the AP the client is associated with
+ * @param client  MAC of the client to disconnect
+ */
+void attack_method_deauth_station_start(const uint8_t *bssid, const uint8_t *client);
+
+/**
+ * @brief Stops the unicast deauth stream.
+ */
+void attack_method_deauth_station_stop(void);
+
 #endif

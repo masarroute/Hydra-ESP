@@ -72,6 +72,24 @@ legal notice or consent prompt:
 5. `CONFIG_MGMT_AP_MAX_CONNECTIONS` 1 -> 4: with one slot a stale association
    from the dropped phone blocked the re-join.
 
+Pass 2 (2026-12-20):
+
+6. **Activity LED.** GPIO2 stays the attack status LED (solid while an attack
+   runs) and now pulses for `ATTACK_LED_PULSE_MS` (20 ms) after every packet the
+   tool sends or captures. A single 20 ms timer owns the pin, so a beacon flood
+   reads as a steady light instead of hammering the GPIO from the Wi-Fi task.
+7. **Devices tab with per-device deauth.** New tab lists every client heard in
+   the last sweep with its access point, RSSI and channel. `Deauth` sends
+   unicast deauthentication frames (`wsl_bypasser_send_deauth_targeted()`) at the
+   chosen client for 60 s. The request now carries `station_set`, `station_mac`,
+   `station_bssid` and `station_channel` (35-byte payload), and
+   `ATTACK_TYPE_STATION_DEAUTH` handles it on the worker task.
+8. Fixed the `wifictl_get_ap_record()` off-by-one: an index equal to the record
+   count returned the next slot of an earlier scan, i.e. a target that was never
+   picked. It now rejects it.
+9. The attack warning no longer claims the control panel will go offline: the
+   radio moves channel and the panel stays up.
+
 Still open: Evil Twin tears down the AP and the web server by design (it needs
 port 80 and the target's SSID); the blue activity LED and the target tab are not
 done yet; the UI warning that says the panel will go offline during an attack is

@@ -54,6 +54,7 @@ static void eapolkey_frame_handler(void *args, esp_event_base_t event_base,
     captured_eapol_frames++;
 
 
+    attack_led_packet_pulse();
     attack_append_status_content(frame->payload, frame->rx_ctrl.sig_len);
     pcap_serializer_append_frame(frame->payload, frame->rx_ctrl.sig_len, frame->rx_ctrl.timestamp);
     hccapx_serializer_add_frame((data_frame_t *) frame->payload);

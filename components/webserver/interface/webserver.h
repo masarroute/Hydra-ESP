@@ -35,6 +35,12 @@ typedef struct {
     uint16_t timeout;
     uint8_t ap_count;
     uint8_t ap_record_ids[MAX_ATTACK_TARGETS];
+    /* Unicast deauth target. station_set = 0 keeps every other attack type
+     * exactly as it was; when it is 1 the request addresses one client. */
+    uint8_t station_set;
+    uint8_t station_mac[6];
+    uint8_t station_bssid[6];
+    uint8_t station_channel;
 } __attribute__((packed)) attack_request_t;
 
 void webserver_run();
